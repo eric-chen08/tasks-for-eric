@@ -50,8 +50,24 @@
   .item.done .t { color: var(--muted); }
   .undo { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 14px; cursor: pointer; }
   .empty { color: var(--muted); font-size: 16px; }
+  /*what Eric asked them: on top, because it waits for them*/
+  #askbox { margin: 0 0 26px; }
+  #askbox h2 { margin: 14px 0 10px; }
+  .ask { border-color: var(--accent); }
+  .ask.done { border-color: var(--line); }
+  .ask .t { font-size: 20px; }
+  .ask .by { color: var(--accent); font-weight: 600; font-size: 16px; margin-top: 4px; }
+  .ask .mine { margin-top: 8px; font-size: 17px; color: var(--muted); overflow-wrap: anywhere; }
+  .acts { display: flex; gap: 10px; margin-top: 12px; }
+  .acts button { flex: 1; min-height: 52px; border-radius: 12px; font: inherit; font-size: 18px; font-weight: 600; cursor: pointer; border: 2px solid var(--line); background: transparent; color: var(--text); }
+  .acts button.yes { border-color: var(--good); background: rgba(127, 216, 143, .16); color: var(--good); }
+  .acts button.go { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+  .acts button:disabled { opacity: .55; }
+  .ask textarea { margin-top: 12px; min-height: 76px; font-size: 18px; }
+  .ask .oops { color: #ef7a7a; font-size: 16px; margin-top: 8px; }
 </style></head>
 <body><main>
+  <section id="askbox" hidden><h2>Eric asked you</h2><div id="asks"></div></section>
   <h1>Tasks for Eric</h1>
   <p class="sub">Send Eric something he needs to do. It shows up on his computer within a minute. Below you can see when he has read it, which day he will do it, and when it is done.</p>
   <div class="card">
@@ -76,10 +92,10 @@
 <script>
 var EXEC = "https://script.google.com/macros/s/AKfycbz74dDIYYnS4Eu3KPRqir_Qa5Shhx0XXi_A-7f-BsucGF9ZklGhxSTLsZyNnzS0JhSc/exec";
 function call(name, args) {
-  var req = name === 'listTasks' ? fetch(EXEC + (EXEC.indexOf('?') < 0 ? '?' : '&') + 'op=list', {credentials: 'omit', cache: 'no-store'})
+  var req = name === 'board' ? fetch(EXEC + (EXEC.indexOf('?') < 0 ? '?' : '&') + 'op=list&who=' + args[0] + (args[1] ? '&seen=1' : ''), {credentials: 'omit', cache: 'no-store'})
     : fetch(EXEC, {method: 'POST', credentials: 'omit', headers: {'Content-Type': 'text/plain;charset=utf-8'},
-        body: JSON.stringify(name === 'addTasks' ? Object.assign({op: 'add'}, args[0]) : {op: 'back', id: args[0]})});
-  return req.then(function (r) { return r.json(); }).then(function (o) { if (!o || !o.ok) throw new Error((o && o.error) || 'failed'); return o.tasks; });
+        body: JSON.stringify(name === 'addTasks' ? Object.assign({op: 'add'}, args[0]) : name === 'answerAsk' ? Object.assign({op: 'answer'}, args[0]) : {op: 'back', id: args[0], who: args[1]})});
+  return req.then(function (r) { return r.json(); }).then(function (o) { if (!o || !o.ok) throw new Error((o && o.error) || 'failed'); return name === 'board' || name === 'answerAsk' ? o : o.tasks; });
 }
 window.google = {script: {run: (function () {
   function mk(ok, bad) { return new Proxy({}, {get: function (_, name) {
@@ -90,6 +106,9 @@ window.google = {script: {run: (function () {
   return mk(null, null);
 })()}};
 </script><script>
+  var WHO = 'mom';
+  //opened from the command center (its link adds ?peek=1): that is Eric looking, so it does not count as seen
+  var PEEK = /[?&]peek=1/.test(location.search);
   var when = '', date = '', busy = false;
   var $ = function (id) { return document.getElementById(id); };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; }); }
@@ -141,7 +160,62 @@ window.google = {script: {run: (function () {
         (t.reply ? '<div class="reply"><b>Eric:</b> ' + esc(t.reply) + '</div>' : '') + '</div>';
     }).join('');
   }
-  function load() { google.script.run.withSuccessHandler(draw).withFailureHandler(function () {}).listTasks(); }
+  //---what Eric asked them---
+  var asks = [], replying = '', draft = '', oops = {};
+  function byText(d) {
+    if (!d) return '';
+    var w = dayName(d);
+    if (w !== 'today' && d < isoToday()) return 'It was for ' + w;
+    return 'By ' + w;
+  }
+  function drawAsks() {
+    $('askbox').hidden = !asks.length;
+    $('asks').innerHTML = asks.map(function (t) {
+      var writing = replying === t.id;
+      return '<div class="item ask' + (t.done ? ' done' : '') + '" data-id="' + esc(t.id) + '"><div class="t">' + esc(t.text) + '</div>' +
+        (t.note ? '<div class="n">' + esc(t.note) + '</div>' : '') +
+        (t.date && !t.done ? '<div class="by">' + esc(byText(t.date)) + '</div>' : '') +
+        (t.done ? '<div class="row"><span class="st done">Done ✓</span><button type="button" class="undo" data-act="undone">Not done yet</button></div>' : '') +
+        (t.reply && !writing ? '<div class="mine"><b>You:</b> ' + esc(t.reply) + '</div>' : '') +
+        (writing ? '<textarea id="replytext" aria-label="Reply to Eric" placeholder="Write back to Eric" maxlength="500">' + esc(draft) + '</textarea><div class="acts"><button type="button" data-act="cancel">Cancel</button><button type="button" class="go" data-act="send">Send reply</button></div>'
+          : t.done ? '' : '<div class="acts"><button type="button" class="yes" data-act="done">Done ✓</button><button type="button" data-act="reply">' + (t.reply ? 'Change reply' : 'Reply') + '</button></div>') +
+        (oops[t.id] ? '<div class="oops">' + esc(oops[t.id]) + '</div>' : '') + '</div>';
+    }).join('');
+  }
+  function show(b) {
+    draw(b.tasks);
+    asks = b.asks || [];
+    //never redraw under a reply being typed
+    if (replying && asks.some(function (t) { return t.id === replying; })) return;
+    replying = ''; drawAsks();
+  }
+  var answering = false;
+  function answer(id, change) {
+    if (answering) return;
+    answering = true; delete oops[id];
+    Array.prototype.forEach.call($('asks').querySelectorAll('button'), function (b) { b.disabled = true; });
+    google.script.run.withSuccessHandler(function (b) {
+      answering = false;
+      if ('reply' in change) { replying = ''; draft = ''; }
+      show(b); if (replying) drawAsks();
+    }).withFailureHandler(function () {
+      answering = false;
+      oops[id] = 'That did not go through. Check the internet and press it again.';
+      drawAsks();
+    }).answerAsk(Object.assign({who: WHO, id: id}, change));
+  }
+  $('asks').addEventListener('input', function (e) { if (e.target.id === 'replytext') draft = e.target.value; });
+  $('asks').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-act]'); if (!b) return;
+    var id = b.closest('.ask').getAttribute('data-id'), act = b.getAttribute('data-act');
+    var t = asks.filter(function (x) { return x.id === id; })[0]; if (!t) return;
+    if (act === 'done') answer(id, {done: true});
+    if (act === 'undone') answer(id, {done: false});
+    if (act === 'reply') { replying = id; draft = t.reply || ''; drawAsks(); $('replytext').focus(); }
+    if (act === 'cancel') { replying = ''; draft = ''; drawAsks(); }
+    if (act === 'send') { if (draft.trim() || t.reply) answer(id, {reply: draft.trim()}); else $('replytext').focus(); }
+  });
+  function load() { if (answering) return; google.script.run.withSuccessHandler(function (b) { if (!answering) show(b); }).withFailureHandler(function () {}).board(WHO, !PEEK); }
   $('whens').addEventListener('click', function (e) {
     var b = e.target.closest('button'); if (!b) return;
     setWhen(b.getAttribute('data-w'));
@@ -165,12 +239,12 @@ window.google = {script: {run: (function () {
     }).withFailureHandler(function (err) {
       busy = false; $('send').disabled = false;
       $('msg').className = 'bad'; $('msg').textContent = 'That did not go through. Check the internet and press Send again.';
-    }).addTasks({text: text, when: when, date: date, note: $('note').value});
+    }).addTasks({who: WHO, text: text, when: when, date: date, note: $('note').value});
   });
   $('list').addEventListener('click', function (e) {
     var b = e.target.closest('[data-back]'); if (!b) return;
     b.disabled = true;
-    google.script.run.withSuccessHandler(draw).takeBack(b.getAttribute('data-back'));
+    google.script.run.withSuccessHandler(draw).takeBack(b.getAttribute('data-back'), WHO);
   });
   load();
   setInterval(function () { if (!document.hidden) load(); }, 30000);
